@@ -36,9 +36,11 @@ if (args.length === 1 && args[0] === '--version') {
   process.stdout.write('dsh 0.2.2\\n');
   process.exit(0);
 }
-const PATCH_FILES = new Set(['remote-workspace.patch.yml', 'guest-workspace.patch.yml']);
-const isRemote = args.length >= 4 && args[0] === '--profile' && args[1] === 'acp' && args[2] === '--patch' && PATCH_FILES.has(args[3]);
-if (isRemote && process.env.FAKE_DSH_NO_PATCH === '1') {
+const PATCH_FILES = new Set(['remote-workspace.patch.yml', 'guest-workspace.patch.yml', 'host-model.patch.yml']);
+const isPatched = args.length >= 4 && args[0] === '--profile' && args[1] === 'acp' && args[2] === '--patch' && PATCH_FILES.has(args[3]);
+const isHostRoute = isPatched && args[3] === 'host-model.patch.yml';
+const isRemote = isPatched && !isHostRoute;
+if (isPatched && process.env.FAKE_DSH_NO_PATCH === '1') {
   process.stderr.write("error: unknown option '--patch'\\n");
   process.exit(1);
 }
@@ -56,12 +58,13 @@ if (isRemote && args.length === 5 && args[4] === '--dump-config') {
   process.stdout.write('- id: llm\\n  name: llm\\n' + tools.map((id) => '- id: ' + id + '\\n  name: x\\n' + (off(id) ? '  disabled: true\\n' : '')).join(''));
   process.exit(0);
 }
-if (!(isRemote && args.length === 4) && (args.length !== 2 || args[0] !== '--profile' || args[1] !== 'acp')) {
+if (!(isPatched && args.length === 4) && (args.length !== 2 || args[0] !== '--profile' || args[1] !== 'acp')) {
   process.stderr.write('fake-dsh: unexpected arguments ' + JSON.stringify(args) + '\\n');
   process.exit(2);
 }
 if (process.env.FAKE_DSH_LAUNCHFILE) {
-  fs.writeFileSync(process.env.FAKE_DSH_LAUNCHFILE, JSON.stringify({ args, cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }));
+  fs.writeFileSync(process.env.FAKE_DSH_LAUNCHFILE, JSON.stringify({ args, cwd: process.cwd(), files: fs.readdirSync(process.cwd()),
+    patchContent: isPatched ? fs.readFileSync(args[3], 'utf8') : null }));
 }
 if (process.env.FAKE_DSH_PIDFILE) fs.writeFileSync(process.env.FAKE_DSH_PIDFILE, String(process.pid));
 process.stderr.write('fake-dsh: ready\\n');
@@ -633,7 +636,8 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     // Start-up without a saved list: detect, read DSH's models once, publish them with the status.
     await waitFor(() => puts.some((body) => body.harnesses[0].models), 3_000, 'models published');
     assert.deepEqual(calls('listModels'), [{ method: 'listModels', params: {}, timeoutMs: 90_000 }]);
-    assert.deepEqual(puts.at(-1), { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, remoteWorkspace: true, guestWorkspace: true, version: '0.2.2',
+    assert.deepEqual(puts.at(-1), { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, remoteWorkspace: true, guestWorkspace: true,
+      hostModelRouting: { protocols: ['openai-responses', 'openai-chat'] }, version: '0.2.2',
       models: [{ id: '["deepseek-official","v4-pro"]', name: 'DeepSeek-V4-Pro', group: 'DeepSeek' }] }] });
     assert.equal(savedState.modelSessionId, 'probe-1');
 

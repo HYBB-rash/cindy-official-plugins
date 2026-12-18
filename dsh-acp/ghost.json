@@ -32,6 +32,13 @@
       "description": "Runs tasks with the dsh command-line agent installed on this computer.",
       "protocol": "acp",
       "entry": "dsh-acp.js",
+      "hostModelRouting": {
+        "protocols": [
+          "openai-responses",
+          "openai-chat"
+        ]
+      },
+      "standaloneProvider": true,
       "locales": {
         "zh-CN": {
           "name": "DeepSeek Harness",
