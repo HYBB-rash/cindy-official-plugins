@@ -8,7 +8,7 @@
  * loopback model proxy and these environment variables:
  *
  *   CINDY_HOST_MODEL_PROXY_URL       proxy base URL (already ending in /v1 for OpenAI protocols)
- *   CINDY_HOST_MODEL_PROXY_TOKEN     per-session credential, also used as the route's API key
+ *   CINDY_HOST_MODEL_PROXY_TOKEN     per-session credential, forwarded under dsh's managed namespace
  *   CINDY_HOST_MODEL_PROTOCOL        negotiated upstream protocol (openai-chat / openai-responses)
  *   CINDY_HOST_MODEL_ID              upstream wire model id
  *   CINDY_HOST_MODEL_CONTEXT_WINDOW  optional, confirmed context window in tokens
@@ -34,6 +34,10 @@ const PROTOCOL_ENV = 'CINDY_HOST_MODEL_PROTOCOL';
 const MODEL_ID_ENV = 'CINDY_HOST_MODEL_ID';
 const CONTEXT_WINDOW_ENV = 'CINDY_HOST_MODEL_CONTEXT_WINDOW';
 const MAX_OUTPUT_TOKENS_ENV = 'CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS';
+// dsh removes its managed namespace before starting model-facing shell commands.
+// Keep the provider credential there so the provider can read it without exposing
+// the original host-routing variable to task tools.
+const ROUTE_TOKEN_ENV = 'DSH_CINDY_HOST_MODEL_PROXY_TOKEN';
 
 const HOST_ENV_NAMES = Object.freeze([
   PROXY_URL_ENV,
@@ -189,7 +193,7 @@ function buildHostModelPatch(route) {
     '      config:',
     `        provider: ${yamlString(ROUTE_PROVIDER_ID)}`,
     `        displayName: ${yamlString(ROUTE_MODEL_NAME)}`,
-    `        apiKeyEnv: ${yamlString(PROXY_TOKEN_ENV)}`,
+    `        apiKeyEnv: ${yamlString(ROUTE_TOKEN_ENV)}`,
     `        api: ${yamlString(route.api)}`,
     `        baseURL: ${yamlString(route.baseUrl)}`,
     '        models:',
@@ -234,13 +238,37 @@ function removeLaunchDir(dir) {
   }
 }
 
-function launchArgsFor() {
-  return LAUNCH_ARGS;
+function patchPathFor(dir) {
+  if (typeof dir !== 'string' || !dir) throw new TypeError('Host-model launch directory is required.');
+  return path.resolve(dir, PATCH_FILE);
+}
+
+function launchArgsFor(dir) {
+  return Object.freeze([...LAUNCH_ARGS.slice(0, 3), patchPathFor(dir)]);
+}
+
+/**
+ * Keeps the route credential available to dsh's provider while removing the other
+ * host-routing control values from the child environment. dsh's subprocess seam
+ * recognizes the TOKEN-shaped name as a credential and scrubs it from model shell
+ * children, while the provider process itself can still resolve apiKeyEnv.
+ */
+function launchEnv(env = process.env) {
+  const hostNames = new Set(HOST_ENV_NAMES.map((name) => name.toUpperCase()));
+  const out = {};
+  for (const [key, value] of Object.entries(env || {})) {
+    if (value === undefined || hostNames.has(key.toUpperCase())) continue;
+    out[key] = value;
+  }
+  const token = textEnv(env, PROXY_TOKEN_ENV);
+  if (token !== undefined) out[ROUTE_TOKEN_ENV] = token;
+  return out;
 }
 
 module.exports = {
   PROXY_URL_ENV,
   PROXY_TOKEN_ENV,
+  ROUTE_TOKEN_ENV,
   PROTOCOL_ENV,
   MODEL_ID_ENV,
   CONTEXT_WINDOW_ENV,
@@ -255,5 +283,7 @@ module.exports = {
   buildHostModelPatch,
   prepareLaunchDir,
   removeLaunchDir,
+  patchPathFor,
   launchArgsFor,
+  launchEnv,
 };

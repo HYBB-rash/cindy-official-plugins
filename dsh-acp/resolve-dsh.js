@@ -431,8 +431,21 @@ function windowsSystemExe(env, name) {
  */
 function spawnDsh(dshPath, args, options) {
   const ctx = context(options);
-  for (const arg of args) {
-    if (typeof arg !== 'string' || !SAFE_ARG.test(arg)) throw new Error('Refusing to pass a non-constant argument to dsh');
+  const allowedPatchPath = options && typeof options.allowPatchPath === 'string'
+    ? options.allowPatchPath
+    : null;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    const isAllowedPatchPath = Boolean(
+      allowedPatchPath
+      && index > 0
+      && args[index - 1] === '--patch'
+      && arg === allowedPatchPath
+      && path.isAbsolute(arg),
+    );
+    if (typeof arg !== 'string' || (!SAFE_ARG.test(arg) && !isAllowedPatchPath)) {
+      throw new Error('Refusing to pass a non-constant argument to dsh');
+    }
   }
   const base = {
     env: childEnv(dshPath, options),

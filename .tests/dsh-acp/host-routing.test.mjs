@@ -79,6 +79,23 @@ test('resolveHostModelRoute fails closed on partial, unsupported or unsafe host 
   }
 });
 
+test('launchEnv keeps only the provider token from Cindy host-routing variables', () => {
+  const env = routedEnv({
+    CINDY_HOST_MODEL_CONTEXT_WINDOW: '272000',
+    CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '64000',
+    KEEP_THIS: 'yes',
+  });
+  const sanitized = hostRouting.launchEnv(env);
+  assert.equal(sanitized.DSH_CINDY_HOST_MODEL_PROXY_TOKEN, PROXY_TOKEN);
+  assert.equal(sanitized.CINDY_HOST_MODEL_PROXY_TOKEN, undefined);
+  assert.equal(sanitized.CINDY_HOST_MODEL_PROXY_URL, undefined);
+  assert.equal(sanitized.CINDY_HOST_MODEL_PROTOCOL, undefined);
+  assert.equal(sanitized.CINDY_HOST_MODEL_ID, undefined);
+  assert.equal(sanitized.CINDY_HOST_MODEL_CONTEXT_WINDOW, undefined);
+  assert.equal(sanitized.CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS, undefined);
+  assert.equal(sanitized.KEEP_THIS, 'yes');
+});
+
 test('buildHostModelPatch adds a provider row and points the acp profile at it without embedding the token', () => {
   const patch = hostRouting.buildHostModelPatch({
     protocol: 'openai-chat',
@@ -89,7 +106,7 @@ test('buildHostModelPatch adds a provider row and points the acp profile at it w
   });
   assert.match(patch, /^- insert:\n    - id: llm-pi-ai-cindy-host\n      name: "@deepseek-ai\/dsh-llm-pi-ai\/provider"/m);
   assert.match(patch, /^        provider: "cindy-host"$/m);
-  assert.match(patch, /^        apiKeyEnv: "CINDY_HOST_MODEL_PROXY_TOKEN"$/m);
+  assert.match(patch, /^        apiKeyEnv: "DSH_CINDY_HOST_MODEL_PROXY_TOKEN"$/m);
   assert.match(patch, /^        api: "openai-completions"$/m);
   assert.match(patch, /^        baseURL: "http:\/\/127\.0\.0\.1:43210\/v1"$/m);
   assert.match(patch, /^          - id: "cindy-host-model"$/m);
@@ -137,7 +154,11 @@ if (process.env.FAKE_DSH_LAUNCHFILE) {
     cwd: process.cwd(),
     files: fs.readdirSync(process.cwd()),
     patchContent: fs.existsSync(args[3]) ? fs.readFileSync(args[3], 'utf8') : null,
-    tokenSeen: process.env.CINDY_HOST_MODEL_PROXY_TOKEN === ${JSON.stringify(PROXY_TOKEN)},
+    tokenSeen: process.env.DSH_CINDY_HOST_MODEL_PROXY_TOKEN === ${JSON.stringify(PROXY_TOKEN)},
+    originalToken: process.env.CINDY_HOST_MODEL_PROXY_TOKEN,
+    proxyUrl: process.env.CINDY_HOST_MODEL_PROXY_URL,
+    protocol: process.env.CINDY_HOST_MODEL_PROTOCOL,
+    modelId: process.env.CINDY_HOST_MODEL_ID,
   }));
 }
 process.stdin.resume();
@@ -178,8 +199,8 @@ function makeFixture(t, extraEnv = {}) {
   return { dir, env };
 }
 
-function startBridge(env, args = []) {
-  const child = spawn(process.execPath, [path.join(root, 'dsh-acp.js'), ...args], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+function startBridge(env, args = [], cwd = os.tmpdir()) {
+  const child = spawn(process.execPath, [path.join(root, 'dsh-acp.js'), ...args], { env, cwd, stdio: 'pipe' });
   const stdout = [];
   const stderr = [];
   child.stdout.on('data', (chunk) => stdout.push(chunk));
@@ -202,23 +223,30 @@ describe('dsh-acp host-model routing launch', { concurrency: true, timeout: 20_0
       CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '64000',
       FAKE_DSH_LAUNCHFILE: launchFile,
     }));
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(fixture.env, [], fixture.dir);
     bridge.child.stdin.end();
     const { code } = await bridge.closed;
     assert.equal(code, 0, bridge.stderr());
 
     const launch = JSON.parse(fs.readFileSync(launchFile, 'utf8'));
-    assert.deepEqual(launch.args, ['--profile', 'acp', '--patch', 'host-model.patch.yml']);
-    assert.deepEqual(launch.files, ['host-model.patch.yml']);
-    assert.notEqual(launch.cwd, os.tmpdir(), 'not the shared temp folder');
-    assert.match(launch.cwd, /cindy-dsh-host-/);
+    assert.equal(launch.args[0], '--profile');
+    assert.equal(launch.args[1], 'acp');
+    assert.equal(launch.args[2], '--patch');
+    assert.ok(path.isAbsolute(launch.args[3]), 'the generated patch path is absolute');
+    assert.match(launch.args[3], /cindy-dsh-host-/);
+    assert.equal(launch.cwd, fixture.dir, 'host routing preserves the task working directory');
+    assert.ok(!launch.files.includes('host-model.patch.yml'), 'the overlay is not written into the task directory');
     assert.equal(launch.tokenSeen, true, 'the proxy token stays available to the apiKeyEnv reference');
+    assert.equal(launch.originalToken, undefined, 'the original host token name is not passed to dsh');
+    assert.equal(launch.proxyUrl, undefined, 'the proxy URL is not passed to dsh');
+    assert.equal(launch.protocol, undefined, 'the host protocol is not passed to dsh');
+    assert.equal(launch.modelId, undefined, 'the host model id is not passed to dsh');
     assert.match(launch.patchContent, /^        baseURL: "http:\/\/127\.0\.0\.1:43210\/v1"$/m);
     assert.match(launch.patchContent, /^        api: "openai-completions"$/m);
     assert.match(launch.patchContent, /^            contextWindow: 272000$/m);
     assert.match(launch.patchContent, /^            maxTokens: 64000$/m);
     assert.match(launch.patchContent, /^    provider: "cindy-host"\n    model: "cindy-host-model"$/m);
-    assert.ok(!fs.existsSync(launch.cwd), 'the private launch directory is removed when the task ends');
+    assert.ok(!fs.existsSync(launch.args[3]), 'the private overlay is removed when the task ends');
   });
 
   test('fails closed on incomplete or unsupported host routing without starting dsh', async (t) => {

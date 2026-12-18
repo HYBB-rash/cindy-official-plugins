@@ -22,6 +22,7 @@
  */
 
 const os = require('node:os');
+const fs = require('node:fs');
 const { resolveDshChoice, spawnDsh, killTree } = require('./resolve-dsh.js');
 const remoteWorkspace = require('./remote-workspace.js');
 const hostRouting = require('./dsh-host-routing.js');
@@ -39,18 +40,14 @@ const HOST_ROUTING_EXIT_CODE = 78;
 const LOCAL_ARGS = Object.freeze(['--profile', 'acp']);
 
 function exitAfterStderr(line, code) {
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
-    process.exit(code);
-  };
   try {
-    process.stderr.write(line + '\n', finish);
+    // This path runs before the bridge has a child process. A synchronous write
+    // keeps short diagnostics in the pipe before process.exit closes fd 2.
+    fs.writeSync(process.stderr.fd, line + '\n');
   } catch {
-    finish();
+    try { process.stderr.write(line + '\n'); } catch { /* ignore */ }
   }
-  setTimeout(finish, 1_000);
+  process.exit(code);
 }
 
 function describe(error) {
@@ -80,7 +77,13 @@ function run(dshPath, args, cwd, options) {
   const guest = Boolean(options && options.guest);
   let child;
   try {
-    child = spawnDsh(dshPath, args, { stdio: ['pipe', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) });
+    const spawnOptions = {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(cwd ? { cwd } : {}),
+      ...(options && options.env ? { env: options.env } : {}),
+      ...(options && options.allowPatchPath ? { allowPatchPath: options.allowPatchPath } : {}),
+    };
+    child = spawnDsh(dshPath, args, spawnOptions);
   } catch (error) {
     exitAfterStderr(`[dsh-acp] Could not start DeepSeek Harness at ${dshPath} (${describe(error)}).`, NOT_FOUND_EXIT_CODE);
     return;
@@ -267,8 +270,12 @@ if (dshPath) {
       );
     }
     if (dir) {
+      const patchPath = hostRouting.patchPathFor(dir);
       process.once('exit', () => hostRouting.removeLaunchDir(dir));
-      run(dshPath, hostRouting.launchArgsFor(), dir);
+      run(dshPath, hostRouting.launchArgsFor(dir), process.cwd(), {
+        env: hostRouting.launchEnv(process.env),
+        allowPatchPath: patchPath,
+      });
     }
   } else {
     run(dshPath, LOCAL_ARGS);
